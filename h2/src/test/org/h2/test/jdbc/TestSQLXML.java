@@ -5,11 +5,14 @@
  */
 package org.h2.test.jdbc;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.StringReader;
+import java.io.StringWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -71,6 +74,7 @@ public class TestSQLXML extends TestDb {
         stat.execute("INSERT INTO TEST VALUES (1, NULL)");
         testGetters();
         testSetters();
+        testXXE();
         conn.close();
         deleteDb(getTestName());
     }
@@ -165,6 +169,102 @@ public class TestSQLXML extends TestDb {
         assertThrows(ErrorCode.FEATURE_NOT_SUPPORTED_1, sqlxml).setResult(Result.class);
         // null
         testSettersImpl(null);
+    }
+
+    private void testXXE() throws Exception {
+        new File(System.getProperty("java.io.tmpdir")).mkdirs();
+        File secretFile = File.createTempFile("h2-xxe-secret", ".txt");
+        File dtdFile = File.createTempFile("h2-xxe", ".dtd");
+        try {
+            String secret = "H2_XXE_SECRET_" + System.nanoTime();
+            Files.write(secretFile.toPath(), secret.getBytes(StandardCharsets.UTF_8));
+            String secretUri = secretFile.toURI().toString();
+            String dtdUri = dtdFile.toURI().toString();
+            Files.write(dtdFile.toPath(),
+                    ("<!ENTITY xxe SYSTEM \"" + secretUri + "\">").getBytes(StandardCharsets.UTF_8));
+            StringBuilder resolved = new StringBuilder();
+            // external general entity declared in the internal DTD subset
+            testXXE(resolved, "<?xml version=\"1.0\"?><!DOCTYPE xml [<!ENTITY xxe SYSTEM \"" + secretUri
+                    + "\">]><xml>&xxe;</xml>", secret);
+            // external general entity declared in an external DTD
+            testXXE(resolved, "<?xml version=\"1.0\"?><!DOCTYPE xml SYSTEM \"" + dtdUri
+                    + "\"><xml>&xxe;</xml>", secret);
+            // external parameter entity
+            testXXE(resolved, "<?xml version=\"1.0\"?><!DOCTYPE xml [<!ENTITY % ext SYSTEM \"" + dtdUri
+                    + "\"> %ext;]><xml>&xxe;</xml>", secret);
+            if (resolved.length() > 0) {
+                fail("External entity was resolved:" + resolved);
+            }
+        } finally {
+            secretFile.delete();
+            dtdFile.delete();
+        }
+    }
+
+    private void testXXE(StringBuilder resolved, String xml, String secret) throws Exception {
+        PreparedStatement prep = conn.prepareStatement("UPDATE TEST SET X = ?");
+        prep.setString(1, xml);
+        assertEquals(1, prep.executeUpdate());
+        checkXXENotResolved(resolved, xml, secret, null);
+        checkXXENotResolved(resolved, xml, secret, DOMSource.class);
+        checkXXENotResolved(resolved, xml, secret, SAXSource.class);
+        checkXXENotResolved(resolved, xml, secret, StAXSource.class);
+        checkXXENotResolved(resolved, xml, secret, StreamSource.class);
+    }
+
+    private <T extends Source> void checkXXENotResolved(StringBuilder resolved, String xml, String secret,
+            Class<T> sourceClass) throws Exception {
+        String content = readXXESource(sourceClass);
+        if (content != null && content.contains(secret)) {
+            resolved.append(" [getSource(").append(sourceClass != null ? sourceClass.getSimpleName() : "null")
+                    .append(") of ").append(xml).append(" -> ").append(content).append(']');
+        }
+    }
+
+    /**
+     * Reads the XML value with a source of the specified class and returns
+     * its content, or {@code null} if the document was rejected.
+     */
+    private <T extends Source> String readXXESource(Class<T> sourceClass) throws Exception {
+        ResultSet rs = stat.executeQuery("SELECT X FROM TEST");
+        assertTrue(rs.next());
+        SQLXML sqlxml = rs.getSQLXML(1);
+        Source source;
+        try {
+            source = sqlxml.getSource(sourceClass);
+        } catch (SQLException e) {
+            return null;
+        }
+        if (source instanceof StAXSource) {
+            XMLStreamReader reader = ((StAXSource) source).getXMLStreamReader();
+            StringBuilder builder = new StringBuilder();
+            try {
+                while (reader.hasNext()) {
+                    switch (reader.next()) {
+                    case XMLStreamReader.CHARACTERS:
+                    case XMLStreamReader.CDATA:
+                    case XMLStreamReader.SPACE:
+                    case XMLStreamReader.ENTITY_REFERENCE:
+                        String text = reader.getText();
+                        if (text != null) {
+                            builder.append(text);
+                        }
+                        break;
+                    default:
+                    }
+                }
+            } catch (XMLStreamException e) {
+                // the document was rejected
+            }
+            return builder.toString();
+        }
+        StringWriter writer = new StringWriter();
+        try {
+            TransformerFactory.newInstance().newTransformer().transform(source, new StreamResult(writer));
+        } catch (TransformerException e) {
+            // the document was rejected
+        }
+        return writer.toString();
     }
 
     private void assertXML(String actual) {
