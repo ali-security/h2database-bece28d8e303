@@ -36,6 +36,7 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Properties;
 import java.util.Random;
 import java.util.UUID;
 import org.h2.api.ErrorCode;
@@ -69,6 +70,7 @@ import org.h2.value.ValueUuid;
 public class TestTools extends TestDb {
 
     private static String lastUrl;
+    private static volatile boolean forbidCreationExploited;
     private Server server;
     private List<Server> remainingServers = new ArrayList<>(3);
 
@@ -97,6 +99,7 @@ public class TestTools extends TestDb {
         testTcpServerWithoutPort();
         testConsole();
         testJdbcDriverUtils();
+        testForbidCreation();
         testWrongServer();
         testDeleteFiles();
         testScriptRunscriptLob();
@@ -525,6 +528,87 @@ public class TestTools extends TestDb {
         } catch (SQLException e) {
             assertEquals("08001", e.getSQLState());
             assertEquals("Only java scheme is supported for JNDI lookups", e.getMessage());
+        }
+        try {
+            JdbcUtils.getConnection("org.h2.Driver", "jdbc:h2:mem:", "sa", "", true);
+            fail("Expected SQLException: " + ErrorCode.DATABASE_NOT_FOUND_2);
+        } catch (SQLException e) {
+            assertEquals(ErrorCode.DATABASE_NOT_FOUND_2, e.getErrorCode());
+        }
+    }
+
+    /**
+     * Called by the INIT script of the forbidden database creation test.
+     *
+     * @return 1
+     */
+    public static int forbidCreationExploit() {
+        forbidCreationExploited = true;
+        return 1;
+    }
+
+    private void testForbidCreation() throws Exception {
+        // the settings of a database URL are split using a backslash as the
+        // escape character, so a trailing backslash in an untrusted URL
+        // neutralizes the ';' of a setting that is appended to that URL: the
+        // appended setting silently becomes part of the INIT script.
+        // Appending ";IFEXISTS=TRUE" is therefore not a protection, the
+        // database is still created and the INIT script is still executed
+        String init = ";INIT=CREATE ALIAS IF NOT EXISTS FORBID_CREATION_EXPLOIT FOR \"" +
+                TestTools.class.getName() + ".forbidCreationExploit\"\\;" +
+                "CALL FORBID_CREATION_EXPLOIT()--\\";
+        forbidCreationExploited = false;
+        Connection conn = JdbcUtils.getConnection("org.h2.Driver",
+                "jdbc:h2:mem:testForbidCreationAppended" + init + ";IFEXISTS=TRUE", "sa", "");
+        conn.close();
+        assertTrue(forbidCreationExploited);
+        // with forbidCreation the setting is not appended to the URL but set
+        // on the connection info after the URL was parsed, so it can neither
+        // be escaped nor overridden
+        String[] urls = {
+                "jdbc:h2:mem:testForbidCreationBlocked" + init,
+                "jdbc:h2:mem:testForbidCreationBlocked;IGNORE_UNKNOWN_SETTINGS=TRUE" +
+                        ";IFEXISTS=FALSE" + init,
+                "jdbc:h2:mem:testForbidCreationBlocked;IFEXISTS=FALSE",
+                "jdbc:h2:mem:testForbidCreationBlocked",
+        };
+        String[] drivers = { "org.h2.Driver", "" };
+        for (String url : urls) {
+            for (String driver : drivers) {
+                forbidCreationExploited = false;
+                try {
+                    JdbcUtils.getConnection(driver, url, "sa", "", true).close();
+                    fail("Expected SQLException: " +
+                            ErrorCode.DATABASE_NOT_FOUND_2 + " for " + url);
+                } catch (SQLException e) {
+                    assertEquals(ErrorCode.DATABASE_NOT_FOUND_2, e.getErrorCode());
+                }
+                assertFalse(forbidCreationExploited);
+            }
+        }
+        // the connection properties can not override it either
+        Properties prop = new Properties();
+        prop.setProperty("user", "sa");
+        prop.setProperty("password", "");
+        prop.setProperty("IFEXISTS", "FALSE");
+        forbidCreationExploited = false;
+        try {
+            JdbcUtils.getConnection("org.h2.Driver",
+                    "jdbc:h2:mem:testForbidCreationBlocked" + init, prop, true).close();
+            fail("Expected SQLException: " + ErrorCode.DATABASE_NOT_FOUND_2);
+        } catch (SQLException e) {
+            assertEquals(ErrorCode.DATABASE_NOT_FOUND_2, e.getErrorCode());
+        }
+        assertFalse(forbidCreationExploited);
+        // an existing database can still be opened
+        conn = JdbcUtils.getConnection("org.h2.Driver",
+                "jdbc:h2:mem:testForbidCreationOpen", "sa", "");
+        try {
+            Connection conn2 = JdbcUtils.getConnection("org.h2.Driver",
+                    "jdbc:h2:mem:testForbidCreationOpen", "sa", "", true);
+            conn2.close();
+        } finally {
+            conn.close();
         }
     }
 

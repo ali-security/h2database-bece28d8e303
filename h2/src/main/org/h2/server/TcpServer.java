@@ -10,7 +10,6 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.UnknownHostException;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -24,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.h2.Driver;
 import org.h2.api.ErrorCode;
 import org.h2.engine.Constants;
+import org.h2.jdbc.JdbcConnection;
 import org.h2.message.DbException;
 import org.h2.util.JdbcUtils;
 import org.h2.util.NetUtils;
@@ -446,7 +446,12 @@ public class TcpServer implements Service {
                 Connection conn = null;
                 PreparedStatement prep = null;
                 try {
-                    conn = DriverManager.getConnection("jdbc:h2:" + url + "/" + db, "", password);
+                    Properties prop = new Properties();
+                    prop.setProperty("user", "");
+                    if (password != null) {
+                        prop.setProperty("password", password);
+                    }
+                    conn = new JdbcConnection("jdbc:h2:" + url + "/" + db, prop, true);
                     prep = conn.prepareStatement("CALL STOP_SERVER(?, ?, ?)");
                     prep.setInt(1, all ? 0 : port);
                     prep.setString(2, password);

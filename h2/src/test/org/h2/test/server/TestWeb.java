@@ -58,6 +58,7 @@ import org.h2.util.Task;
 public class TestWeb extends TestDb {
 
     private static volatile String lastUrl;
+    private static volatile boolean exploited;
 
     /**
      * Run just this test.
@@ -286,11 +287,46 @@ public class TestWeb extends TestDb {
                     "&user=" + getUser() + "&password=" +
                     getPassword() + "&name=_test_");
             assertContains(result, "Exception");
+            // the settings of a database URL are split using a backslash as
+            // the escape character, so a trailing backslash in an untrusted
+            // URL neutralizes the ';' of a setting that is appended to it.
+            // Database creation - and with it the INIT script - must be
+            // forbidden anyway
+            String init = "%3BINIT%3DCREATE%20ALIAS%20IF%20NOT%20EXISTS%20EXPLOIT" +
+                    "%20FOR%20%22" + TestWeb.class.getName() + ".exploit%22%5C%3B" +
+                    "CALL%20EXPLOIT()--%5C";
+            String[] exploits = {
+                    "jdbc:h2:mem:" + getTestName() + "Exploit" + init,
+                    "jdbc:h2:mem:" + getTestName() + "Exploit" +
+                            "%3BIGNORE_UNKNOWN_SETTINGS%3DTRUE%3BIFEXISTS%3DFALSE" + init,
+            };
+            for (String exploit : exploits) {
+                for (String page : new String[] { "test.do", "login.do" }) {
+                    exploited = false;
+                    result = client.get(url, page + "?driver=org.h2.Driver" +
+                            "&url=" + exploit +
+                            "&user=" + getUser() + "&password=" +
+                            getPassword() + "&name=_test_");
+                    assertFalse(exploited);
+                    assertContains(result, "Exception");
+                    assertContains(result, "/" + ErrorCode.DATABASE_NOT_FOUND_2);
+                }
+            }
         } finally {
             server.shutdown();
             conn.close();
         }
 
+    }
+
+    /**
+     * Called by the INIT script of the forbidden database creation test.
+     *
+     * @return 1
+     */
+    public static int exploit() {
+        exploited = true;
+        return 1;
     }
 
     private void testWebApp() throws Exception {

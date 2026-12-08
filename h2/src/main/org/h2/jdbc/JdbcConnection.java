@@ -145,7 +145,25 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
      * INTERNAL
      */
     public JdbcConnection(String url, Properties info) throws SQLException {
-        this(new ConnectionInfo(url, info), true);
+        this(new ConnectionInfo(url, info), true, false);
+    }
+
+    /**
+     * INTERNAL
+     * @param url the database URL
+     * @param info the connection properties
+     * @param forbidCreation whether database creation is forbidden
+     */
+    public JdbcConnection(String url, Properties info, boolean forbidCreation) throws SQLException {
+        this(new ConnectionInfo(url, info), true, forbidCreation);
+    }
+
+    /**
+     * INTERNAL
+     */
+    public JdbcConnection(ConnectionInfo ci, boolean useBaseDir)
+            throws SQLException {
+        this(ci, useBaseDir, false);
     }
 
     /**
@@ -156,9 +174,14 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
      * CloseWatcher.
      */
     @SuppressWarnings("resource")
-    public JdbcConnection(ConnectionInfo ci, boolean useBaseDir)
+    public JdbcConnection(ConnectionInfo ci, boolean useBaseDir, boolean forbidCreation)
             throws SQLException {
         try {
+            if (forbidCreation) {
+                // set after the URL was parsed, so that it can neither be
+                // escaped nor overridden by the settings of the URL
+                ci.setProperty("IFEXISTS", "TRUE");
+            }
             if (useBaseDir) {
                 String baseDir = SysProperties.getBaseDir();
                 if (baseDir != null) {
